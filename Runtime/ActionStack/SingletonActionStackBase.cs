@@ -10,6 +10,36 @@ namespace NoSlimes.UnityUtils.Runtime.ActionStacks
     {
         private readonly ActionStack<TActionBase> actionStack = new();
 
+        public event System.Action<TActionBase> OnActionPushed
+        {
+            add => actionStack.OnActionPushed += value;
+            remove => actionStack.OnActionPushed -= value;
+        }
+
+        public event System.Action<TActionBase> OnActionPopped
+        {
+            add => actionStack.OnActionPopped += value;
+            remove => actionStack.OnActionPopped -= value;
+        }
+
+        public event System.Action<TActionBase> OnActionBegun
+        {
+            add => actionStack.OnActionBegun += value;
+            remove => actionStack.OnActionBegun -= value;
+        }
+
+        public event System.Action<TActionBase> OnActionInterrupted
+        {
+            add => actionStack.OnActionInterrupted += value;
+            remove => actionStack.OnActionInterrupted -= value;
+        }
+
+        public event System.Action<TActionBase> OnActionResumed
+        {
+            add => actionStack.OnActionResumed += value;
+            remove => actionStack.OnActionResumed -= value;
+        }
+
         protected virtual bool PersistAcrossScenes => false;
 
         private static TActionStack _main;
@@ -40,7 +70,9 @@ namespace NoSlimes.UnityUtils.Runtime.ActionStacks
             if (_main == this)
                 _main = null;
 
-            actionStack.Clear();
+            // Unity's destruction order is undefined, so actions (and their GameObjects)
+            // may already be gone. Drop them without invoking their lifecycle callbacks.
+            actionStack.Clear(false);
         }
 
         public IReadOnlyList<IAction> Actions => actionStack.Actions;

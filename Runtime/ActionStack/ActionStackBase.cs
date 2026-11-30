@@ -19,7 +19,7 @@ namespace NoSlimes.UnityUtils.Runtime.ActionStacks
         void Clear();
     }
 
-    public class ActionStack<TActionBase> : IActionStack
+    public class ActionStack<TActionBase> : IActionStack<TActionBase>
         where TActionBase : class, IAction
     {
         private readonly List<TActionBase> stack = new();
@@ -209,19 +209,24 @@ namespace NoSlimes.UnityUtils.Runtime.ActionStacks
             OnActionPopped?.Invoke(action);
         }
 
-        public void Clear()
+        public void Clear() => Clear(true);
+
+        public void Clear(bool notifyActions)
         {
             var copy = stack.ToArray();
 
             foreach (var a in copy)
             {
-                if (ReferenceEquals(CurrentActionTyped, a))
-                    InterruptCurrentAction();
+                if (notifyActions)
+                {
+                    if (ReferenceEquals(CurrentActionTyped, a))
+                        InterruptCurrentAction();
 
-                a.OnFinish();
+                    a.OnFinish();
+                    OnActionPopped?.Invoke(a);
+                }
+
                 interrupted.Remove(a);
-
-                OnActionPopped?.Invoke(a);
             }
 
             stack.Clear();
