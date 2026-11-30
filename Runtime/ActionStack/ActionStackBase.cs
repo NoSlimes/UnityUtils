@@ -54,6 +54,9 @@ namespace NoSlimes.UnityUtils.Runtime.ActionStacks
             {
                 if (!ResolveCurrentAction())
                 {
+                    if (stack.Count == 0)
+                        break;
+
                     iterations++;
                     continue;
                 }
@@ -181,10 +184,10 @@ namespace NoSlimes.UnityUtils.Runtime.ActionStacks
 
         public void Pop()
         {
-            if (IsEmpty)
+            if (stack.Count == 0)
                 return;
 
-            Pop(CurrentActionTyped);
+            Pop(stack[0]);
         }
 
         public void Pop(TActionBase action)
@@ -215,23 +218,22 @@ namespace NoSlimes.UnityUtils.Runtime.ActionStacks
         {
             var copy = stack.ToArray();
 
-            foreach (var a in copy)
-            {
-                if (notifyActions)
-                {
-                    if (ReferenceEquals(CurrentActionTyped, a))
-                        InterruptCurrentAction();
-
-                    a.OnFinish();
-                    OnActionPopped?.Invoke(a);
-                }
-
-                interrupted.Remove(a);
-            }
+            if (notifyActions)
+                InterruptCurrentAction();
 
             stack.Clear();
             initializedActions.Clear();
             interrupted.Clear();
+            CurrentActionTyped = null;
+
+            if (!notifyActions)
+                return;
+
+            foreach (var a in copy)
+            {
+                a.OnFinish();
+                OnActionPopped?.Invoke(a);
+            }
         }
     }
 }
