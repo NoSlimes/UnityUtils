@@ -1,4 +1,5 @@
 using NoSlimes.Logging;
+using System;
 using UnityEngine.SceneManagement;
 
 namespace NoSlimes.UnityUtils.Runtime.GameSystems
@@ -18,7 +19,7 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
         void ActiveSceneChanged(Scene newScene);
     }
 
-    public abstract class GameSystem : IGameSystem  
+    public abstract class GameSystem : IGameSystem, IDisposable
     {
         protected static readonly DLogCategory logGameSystem = new("GameSystem", "#061CCF");
         private bool _isEnabled = true;
@@ -76,6 +77,14 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
             }
         }
 
+        public void Dispose()
+        {
+            if (Manager != null)
+                Manager.UnregisterGameSystem(this);
+            else
+                ShutdownSystem();
+        }
+
         public void ShutdownSystem()
         {
             if (!IsInitialized) return;
@@ -115,12 +124,11 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
         public virtual void ActiveSceneChanged(Scene newScene) { }
 
         protected virtual bool Initialize() { return true; }
-        protected virtual void Shutdown() => Manager = null;
+        protected virtual void Shutdown() { }
         protected virtual void OnSystemEnabled() { }
         protected virtual void OnSystemDisabled() { }
         protected virtual void Update() { }
         protected virtual void FixedUpdate() { }
         protected virtual void LateUpdate() { }
     }
-
 }

@@ -2,7 +2,6 @@ using NoSlimes.Logging;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -18,40 +17,57 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
         [SerializeField] private List<GameConfig> systemConfigs = new();
 
         private static GameSystemManager _instance;
+        private static bool loggedMissingInstance = false;
+
         public static GameSystemManager Instance
         {
             get
             {
-                if (_instance == null)
-                {
-                    _instance = FindAnyObjectByType<GameSystemManager>();
-                    if (_instance == null)
-                    {
-                        DLogger.LogDevError("No GameSystemManager instance found in the scene.", category: logGameSystemManager);
-                    }
-                }
-
-                return _instance;
+                TryGetInstance(out GameSystemManager manager);
+                return manager;
             }
-            private set => _instance = value;
+        }
+
+        /// <summary>
+        /// Finds the manager without throwing. Used by self-registering systems,
+        /// which may enable before or after the manager's own Awake.
+        /// </summary>
+        public static bool TryGetInstance(out GameSystemManager manager)
+        {
+            if (_instance == null)
+                _instance = FindAnyObjectByType<GameSystemManager>();
+
+            manager = _instance;
+
+            if (manager != null)
+            {
+                loggedMissingInstance = false;
+                return true;
+            }
+
+            if (!loggedMissingInstance)
+            {
+                loggedMissingInstance = true;
+                DLogger.LogDevError("No GameSystemManager instance found in the scene.", category: logGameSystemManager);
+            }
+
+            return false;
         }
 
         private readonly Dictionary<Type, IGameSystem> gameplaySystems = new();
         private List<IGameSystem> sortedSystems = new();
 
-        private readonly Dictionary<int, HashSet<IGameSystem>> systemsFor = new();
-
-        //System type cache
-        private readonly HashSet<Type> autoSystemTypeCache = new();
-
         private bool isInitialized = false;
-        private bool suspendSorting = false;
+        private bool sortDirty = false;
 
+        /// <summary>
+        /// Registers a system. 
+        /// </summary>
         public void RegisterGameSystem(IGameSystem system, int updateOrder = int.MinValue)
         {
             if (system == null) return;
 
-            var type = system.GetType();
+            Type type = system.GetType();
             if (gameplaySystems.ContainsKey(type))
             {
                 DLogger.LogDevWarning($"A system of type:{type.Name} is already registered. Skipping duplicate.", category: logGameSystemManager);
@@ -60,35 +76,35 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
 
             system.InitializeSystem(this, updateOrder, logLifecycleEvents);
             gameplaySystems.Add(type, system);
-
-            if (system.GetType().GetCustomAttribute<AutoGameSystemAttribute>() is AutoGameSystemAttribute autoAttr)
-            {
-                foreach (var buildIndex in autoAttr.ActiveSceneBuildIndexes)
-                {
-                    systemsFor.TryAdd(buildIndex, new HashSet<IGameSystem>());
-                    systemsFor[buildIndex].Add(system);
-                }
-            }
+            sortDirty = true;
 
             if (isInitialized)
             {
-                DLogger.LogDevWarning($"System '{system.GetType().Name}' registered after initialization. Calling OnPostInitializeSystems manually.", category: logGameSystemManager);
+                if (logLifecycleEvents)
+                    DLogger.LogDev($"System '{type.Name}' registered after initialization. Calling OnPostInitializeSystems manually.", category: logGameSystemManager);
+
                 system.OnPostInitializeSystems();
             }
 
-            if (!suspendSorting)
-                SortSystems();
+            SortSystemsIfDirty();
         }
 
+        /// <summary>
+        /// Unregisters a system
+        /// </summary>
         public void UnregisterGameSystem(IGameSystem system)
         {
-            if (system == null)
+            if (system == null) return;
+
+            Type type = system.GetType();
+            if (!gameplaySystems.TryGetValue(type, out IGameSystem registered) || !ReferenceEquals(registered, system))
                 return;
 
-            gameplaySystems.Remove(system.GetType());
+            gameplaySystems.Remove(type);
             system.ShutdownSystem();
+            sortDirty = true;
 
-            SortSystems();
+            SortSystemsIfDirty();
         }
 
         public T GetGameSystem<T>() where T : class, IGameSystem
@@ -98,18 +114,14 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
 
         public static T FindGameSystem<T>() where T : class, IGameSystem
         {
-            if(Instance == null)
-            {
-                DLogger.LogDevError("GameSystemManager instance is not initialized. Cannot retrieve gameplay systems.", category: logGameSystemManager);
+            if (!TryGetInstance(out GameSystemManager manager))
                 return null;
-            }
 
-            return Instance.GetGameSystem<T>();
+            return manager.GetGameSystem<T>();
         }
 
         /// <summary>
-        /// First assigned config of type T, or null. Shared freely: several
-        /// systems can pull the same config, one system can pull several.
+        /// First assigned config of type T, or null.
         /// </summary>
         public T GetConfig<T>() where T : GameConfig
         {
@@ -137,34 +149,30 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
             if (_instance != null && _instance != this)
             {
                 DLogger.LogDevWarning("Multiple GameSystemManager instances detected. Destroying duplicate.", category: logGameSystemManager);
-                Destroy(this.gameObject);
+                enabled = false;
+                Destroy(gameObject);
                 return;
             }
 
             _instance = this;
-            DontDestroyOnLoad(this.gameObject);
-
-            gameplaySystems.Clear();
-
-            var autoSystems = GetAutoInitializedSystems();
-            var sortedAutoSystems = autoSystems.OrderBy(s => s.updateOrder).ToList();
-
-            foreach (var (systemInstance, updateOrder) in sortedAutoSystems)
-            {
-                RegisterGameSystem(systemInstance, updateOrder);
-            }
-
-            RegisterSceneSystems();
+            loggedMissingInstance = false;
+            DontDestroyOnLoad(gameObject);
         }
 
         private void Start()
         {
             isInitialized = true;
-            OnAllSystemsInitialized();
+
+            // Snapshot: a system may register or unregister during post-initialization.
+            IGameSystem[] systems = gameplaySystems.Values.ToArray();
+            foreach (IGameSystem system in systems)
+                system.OnPostInitializeSystems();
         }
 
         private void OnEnable()
         {
+            if (_instance != this) return;
+
             SceneManager.activeSceneChanged += OnActiveSceneChanged;
         }
 
@@ -175,175 +183,42 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
 
         private void OnActiveSceneChanged(Scene oldScene, Scene newScene)
         {
-            int oldIndex = oldScene.buildIndex;
-            int newIndex = newScene.buildIndex;
-
-            var systemsToUnregister = systemsFor.TryGetValue(oldIndex, out var oldSystems) ? oldSystems : null;
-            var systemsToRegister = systemsFor.TryGetValue(newIndex, out var newSystems) ? newSystems : null;
-
             if (logLifecycleEvents)
-                DLogger.LogDev($"Scene changed from '{oldScene.name}' (Index: {oldIndex}) to '{newScene.name}' (Index: {newIndex}).\n" +
-                $"Unregistering Systems: {BuildSeparatedTypeNamesString(systemsToUnregister?.ToList() ?? new List<IGameSystem>())}\n" +
-                    $"Registering Systems: {BuildSeparatedTypeNamesString(systemsToRegister?.ToList() ?? new List<IGameSystem>())}", category: logGameSystemManager);
+                DLogger.LogDev($"Scene changed from '{oldScene.name}' (Index: {oldScene.buildIndex}) to '{newScene.name}' (Index: {newScene.buildIndex}).", category: logGameSystemManager);
 
-            suspendSorting = true;
-
-            if (systemsToUnregister != null)
-                foreach (var system in systemsToUnregister)
-                    UnregisterGameSystem(system);
-
-            if (systemsToRegister != null)
+            // Snapshot: a system may unregister itself while handling the event.
+            IGameSystem[] systems = sortedSystems.ToArray();
+            foreach (IGameSystem system in systems)
             {
-                foreach (var system in systemsToRegister)
-                {
-                    // Re-encountering a live system on scene change is expected
-                    // (startup registers the first scene in Awake). Skip quietly.
-                    if (!gameplaySystems.ContainsKey(system.GetType()))
-                        RegisterGameSystem(system);
-                }
-            }
-
-            suspendSorting = false;
-            SortSystems();
-
-            PruneDeadMonoSystems();
-            RegisterSceneSystems();
-
-            foreach (var system in gameplaySystems.Values)
-                system.ActiveSceneChanged(newScene);
-        }
-
-        private string BuildSeparatedTypeNamesString(List<IGameSystem> systems, string separator = ", ")
-        {
-            return string.Join(separator, systems.Select(s => s.GetType().Name));
-        }
-
-        private HashSet<(IGameSystem systemInstance, int updateOrder)> GetAutoInitializedSystems()
-        {
-            var autoInitializedSystems = new HashSet<(IGameSystem, int)>();
-
-            if (autoSystemTypeCache.Count == 0)
-            {
-                // Runtime scan: no UnityEngine API enumerates loaded game assemblies,
-                // so AppDomain it is. Per-assembly try/catch: an unloadable assembly
-                // must not abort discovery of the rest.
-#pragma warning disable UAC0005
-                var types = AppDomain.CurrentDomain.GetAssemblies()
-                    .SelectMany(SafeGetTypes)
-                    .Where(t => t.IsClass && !t.IsAbstract && typeof(IGameSystem).IsAssignableFrom(t))
-                    .Where(t => !typeof(MonoBehaviour).IsAssignableFrom(t))
-                    .Where(t => t.GetCustomAttribute<AutoGameSystemAttribute>() != null);
-#pragma warning restore UAC0005
-
-                foreach (var type in types)
-                {
-                    autoSystemTypeCache.Add(type);
-                }
-            }
-
-            var currentSceneIndex = SceneManager.GetActiveScene().buildIndex;
-            foreach (var type in autoSystemTypeCache)
-            {
-                var attribute = type.GetCustomAttribute<AutoGameSystemAttribute>();
-
-                if (attribute.ActiveSceneBuildIndexes.Count > 0)
-                {
-                    if (!attribute.ActiveSceneBuildIndexes.Contains(currentSceneIndex))
-                    {
-                        continue;
-                    }
-                }
-
-                if (Activator.CreateInstance(type) is IGameSystem system)
-                {
-                    autoInitializedSystems.Add((system, attribute.UpdateOrder));
-                }
-            }
-
-            return autoInitializedSystems;
-        }
-
-        private void OnAllSystemsInitialized()
-        {
-            foreach (var system in gameplaySystems.Values)
-            {
-                system.OnPostInitializeSystems();
+                if (gameplaySystems.TryGetValue(system.GetType(), out IGameSystem registered) && ReferenceEquals(registered, system))
+                    system.ActiveSceneChanged(newScene);
             }
         }
 
-        private static IEnumerable<Type> SafeGetTypes(Assembly assembly)
+        private void SortSystemsIfDirty()
         {
-            try
-            {
-                return assembly.GetTypes();
-            }
-            catch (ReflectionTypeLoadException ex)
-            {
-                return ex.Types.Where(t => t != null);
-            }
-        }
+            if (!sortDirty) return;
 
-        private void SortSystems()
-        {
             sortedSystems = gameplaySystems.Values.OrderBy(s => s.UpdateOrder).ToList();
-        }
-
-        private void RegisterSceneSystems()
-        {
-            foreach (MonoGameSystem system in FindObjectsByType<MonoGameSystem>(FindObjectsInactive.Include))
-            {
-                if (system == null) continue;
-
-                if (!gameplaySystems.ContainsKey(system.GetType()))
-                    RegisterGameSystem(system);
-            }
-        }
-
-        private void PruneDeadMonoSystems()
-        {
-            List<Type> dead = null;
-
-            foreach (var kvp in gameplaySystems)
-            {
-                if (kvp.Value is MonoBehaviour behaviour && behaviour == null)
-                    (dead ??= new List<Type>()).Add(kvp.Key);
-            }
-
-            if (dead == null) return;
-
-            foreach (Type type in dead)
-            {
-                gameplaySystems.Remove(type);
-
-                foreach (var set in systemsFor.Values)
-                    set.RemoveWhere(s => s is MonoBehaviour m && m == null);
-            }
-
-            SortSystems();
+            sortDirty = false;
         }
 
         private void Update()
         {
-            foreach (var system in sortedSystems)
-            {
+            foreach (IGameSystem system in sortedSystems)
                 system.UpdateSystem();
-            }
         }
 
         private void FixedUpdate()
         {
-            foreach (var system in sortedSystems)
-            {
+            foreach (IGameSystem system in sortedSystems)
                 system.FixedUpdateSystem();
-            }
         }
 
         private void LateUpdate()
         {
-            foreach (var system in sortedSystems)
-            {
+            foreach (IGameSystem system in sortedSystems)
                 system.LateUpdateSystem();
-            }
         }
     }
 }

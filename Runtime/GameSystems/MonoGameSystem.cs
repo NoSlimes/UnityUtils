@@ -3,25 +3,15 @@ using UnityEngine.SceneManagement;
 
 namespace NoSlimes.UnityUtils.Runtime.GameSystems
 {
-    /// <summary>
-    /// MonoBehaviour gameplay system: inspector data, coroutines and scene refs,
-    /// with the framework pumps driven by the manager.
-    /// Tick hooks are named SystemUpdate/SystemFixedUpdate/SystemLateUpdate on
-    /// purpose: Unity message-dispatches anything named Update, which would
-    /// double-drive the logic. Never define MonoBehaviour Update here.
-    /// Auto-registered from the scene; destroyed instances are pruned on scene
-    /// change. Don't destroy one at runtime — disable it via IsEnabled instead.
-    /// </summary>
     public abstract class MonoGameSystem : MonoBehaviour, IGameSystem
     {
         [SerializeField] private int inspectorUpdateOrder = 0;
         [SerializeField] private bool logLifecycleEventsInspector = false;
 
-        private bool _isEnabled = true;
-
         public int UpdateOrder { get; protected set; } = 0;
         public bool LogLifecycleEvents { get; protected set; } = false;
 
+        private bool _isEnabled = true;
         public bool IsEnabled
         {
             get => _isEnabled;
@@ -34,6 +24,7 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
                     OnSystemDisabled();
             }
         }
+
         public bool IsInitialized { get; private set; } = false;
 
         protected GameSystemManager Manager { get; private set; }
@@ -52,6 +43,20 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
 
                 IsInitialized = Initialize();
             }
+        }
+
+        protected virtual void OnEnable()
+        {
+            if (GameSystemManager.TryGetInstance(out GameSystemManager manager))
+                manager.RegisterGameSystem(this);
+        }
+
+        protected virtual void OnDisable()
+        {
+            if (Manager != null)
+                Manager.UnregisterGameSystem(this);
+            else
+                ShutdownSystem();
         }
 
         public void ShutdownSystem()
@@ -90,12 +95,11 @@ namespace NoSlimes.UnityUtils.Runtime.GameSystems
         public virtual void ActiveSceneChanged(Scene newScene) { }
 
         protected virtual bool Initialize() { return true; }
-        protected virtual void Shutdown() => Manager = null;
+        protected virtual void Shutdown() { }
         protected virtual void OnSystemEnabled() { }
         protected virtual void OnSystemDisabled() { }
         protected virtual void SystemUpdate() { }
         protected virtual void SystemFixedUpdate() { }
         protected virtual void SystemLateUpdate() { }
     }
-
 }
