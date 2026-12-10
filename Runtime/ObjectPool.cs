@@ -8,6 +8,7 @@ namespace NoSlimes.UnityUtils.Runtime
     {
         private readonly Stack<T> free = new();
         private readonly HashSet<T> busy = new();
+        private readonly List<T> busySnapshot = new();
 
         private readonly int min;
         private readonly int max;
@@ -130,12 +131,17 @@ namespace NoSlimes.UnityUtils.Runtime
             // Snapshot to avoid modifying busy while iterating (HashSet)
             if (busy.Count > 0)
             {
-                var snapshot = new List<T>(busy);
-                foreach (var obj in snapshot)
+                busySnapshot.Clear();
+                busySnapshot.AddRange(busy);
+                foreach (var obj in busySnapshot)
                 {
-                    if (!obj || !isAlive(obj))
+                    if (!obj)
+                        busy.Remove(obj);
+                    else if (!isAlive(obj))
                         Release(obj);
                 }
+
+                busySnapshot.Clear();
             }
 
             if (free.Count > min && excessStartTime >= 0f)
